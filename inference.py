@@ -490,7 +490,7 @@ class FlopBackend(Backend):
         self._next += 1
         out = self.cli.call(
             "session", "run", "--miner", m["miner"], "--model", self.model,
-            "--prompt", prompt, "--max-flop", f"{escrow:g}",
+            "--prompt", chat_prompt(self.model, prompt), "--max-flop", f"{escrow:g}",
             "--max-tokens", str(max_tokens), "--via", "auto", "--endpoint", m["endpoint"],
             signed=True)
         if not out.get("ok", False) or not _first(out, "reply", "content", "output", "text"):
@@ -520,6 +520,16 @@ class FlopBackend(Backend):
         usage.channel = str(_first(out, "channelId", "channel", default=""))
         usage.settlement = str(_first(out, "settle_tx", "settlementTx", "txHash", default=""))
         return reply, usage
+
+
+def chat_prompt(model: str, prompt: str) -> str:
+    """A direct session sends the prompt to the model as raw text, so a chat model
+    only answers if the prompt carries its own chat template. Qwen's is applied
+    here, with thinking switched off so the reply is the answer itself."""
+    if model.lower().startswith("qwen/") and "<|im_start|>" not in prompt:
+        return (f"<|im_start|>user\n{prompt}<|im_end|>\n"
+                "<|im_start|>assistant\n<think>\n\n</think>\n\n")
+    return prompt
 
 
 def flop_amount(v) -> float:

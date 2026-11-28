@@ -126,6 +126,13 @@ def main() -> int:
         except inf.BudgetReached:
             check("budget stops", True)
 
+        # a direct session gets the model's chat template, once
+        wrapped = inf.chat_prompt("qwen/qwen3-8b", "Label these")
+        check("chat template for qwen", wrapped.startswith("<|im_start|>user\nLabel these<|im_end|>")
+              and wrapped.endswith("</think>\n\n") and inf.chat_prompt("qwen/qwen3-8b", wrapped) == wrapped
+              and inf.chat_prompt("llama3.2", "x") == "x")
+        check("session sends the templated prompt", "<|im_start|>user\nclassify these" in " ".join(cmd))
+
         # CLI 0.8.1 shape: the price comes off the wallet
         def backend(run, log):
             return inf.FlopBackend("qwen/qwen3-8b", cli=make_cli(tmp, run), miners=MINER, max_flop=1,
