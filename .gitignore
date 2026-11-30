@@ -13,3 +13,6 @@ chain-key.json
 chain-key.pass
 faucet.jsonl
 flop-receipts.jsonl
+flop-miners.json
+miner-failures.json
+claim.log

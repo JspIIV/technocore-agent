@@ -18,6 +18,7 @@ nothing, so the ledger is written before the figure is ever published.
 import hashlib
 import json
 import os
+import random
 import shutil
 import subprocess
 import time
@@ -421,6 +422,50 @@ def load_miners(path: Path = HERE / "flop-miners.json") -> list[dict]:
     return [r for r in rows if isinstance(r, dict) and r.get("miner") and r.get("endpoint")]
 
 
+def serves(miner: dict, model: str) -> bool:
+    """A list row names its model as `model` or `models`."""
+    models = miner.get("models") or [miner.get("model") or model]
+    return model in models
+
+
+def endpoint_up(endpoint: str, timeout: int = 10) -> bool:
+    """Whether a miner's session server is answering.
+
+    A live one refuses an anonymous /session/info with 401 (or answers 200); a
+    502, a timeout or a refused connection means nothing is serving behind the
+    name, and a channel opened against it would stay locked unacknowledged.
+    """
+    req = urllib.request.Request(endpoint.rstrip("/") + "/session/info",
+                                 headers={"User-Agent": "flop-agent/1"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as res:
+            return res.status == 200
+    except urllib.error.HTTPError as e:
+        return e.code == 401
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return False
+
+
+MINER_FAILURES = HERE / "miner-failures.json"
+FAILURE_HOURS = 24
+
+
+def recent_failures(path: Path = MINER_FAILURES, now: float = 0.0) -> dict:
+    """Miners whose session failed in the last FAILURE_HOURS, as {miner: when}."""
+    now = now or time.time()
+    try:
+        seen = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return {m: t for m, t in seen.items() if now - float(t) < FAILURE_HOURS * 3600}
+
+
+def note_failure(miner: str, path: Path = MINER_FAILURES) -> None:
+    seen = recent_failures(path)
+    seen[miner] = time.time()
+    path.write_text(json.dumps(seen), encoding="utf-8")
+
+
 class FlopBackend(Backend):
     """Buys inference on the Flop network and records every settled session.
 
@@ -445,7 +490,8 @@ class FlopBackend(Backend):
     def __init__(self, model: str = "", cli: FlopCli | None = None,
                  miners: list[dict] | None = None, max_flop: float = 0.0,
                  daily_budget: float = 0.0, ledger: Path = LEDGER,
-                 faucet_log: Path = FAUCET_LOG) -> None:
+                 faucet_log: Path = FAUCET_LOG, probe=None,
+                 failures: Path | None = None) -> None:
         self.model = model or os.environ.get("FLOP_MODEL", "qwen/qwen3-8b")
         self.cli = cli or FlopCli()
         self.miners = miners if miners is not None else load_miners()
@@ -453,13 +499,27 @@ class FlopBackend(Backend):
         self.daily_budget = daily_budget or float(os.environ.get("FLOP_DAILY_BUDGET", "0"))
         self.ledger = ledger
         self.faucet_log = faucet_log
-        self._next = 0
+        self.probe = probe or endpoint_up
+        self.failures = failures or MINER_FAILURES
         self._broken = ""
         self._checked = False
 
     def _candidates(self) -> list[dict]:
-        own = [m for m in self.miners if (m.get("model") or self.model) == self.model]
-        return own or []
+        """Miners serving this model, in random order, without the recently failed.
+
+        Spreading sessions across many independent miners keeps any one of them
+        from carrying all of this agent's load, and one going down from stopping it.
+        """
+        bad = recent_failures(self.failures)
+        own = [m for m in self.miners if serves(m, self.model) and m["miner"] not in bad]
+        random.shuffle(own)
+        return own
+
+    def _pick(self, miners: list[dict], tries: int = 6) -> dict | None:
+        for m in miners[:tries]:
+            if self.probe(m["endpoint"]):
+                return m
+        return None
 
     def available(self) -> bool:
         return self.cli.ready() and bool(self._candidates())
@@ -473,7 +533,7 @@ class FlopBackend(Backend):
         if not miners:
             raise NotImplementedError(
                 f"no miner with a published session endpoint serves {self.model} "
-                "(flop-miners.json is empty)")
+                "(flop-miners.json is empty, or every listed miner failed in the last day)")
         left = budget_left(self.cli.network, self.daily_budget, self.ledger, self.faucet_log)
         if left < MIN_ESCROW:
             raise BudgetReached(f"faucet FLOP used up ({max(left, 0):.3f} left, "
@@ -483,11 +543,18 @@ class FlopBackend(Backend):
             if bad:
                 raise NotImplementedError(bad)
             self._checked = True
-        escrow = round(min(self.max_flop, left), 6)
         before = self.cli.balance()
+        # The wallet, not the ledger, says what a channel can lock: escrow stuck in
+        # an unacknowledged channel is gone from the balance though never spent.
+        escrow = round(min(self.max_flop, left,
+                           before - FEE_RESERVE if before is not None else left), 6)
+        if escrow < MIN_ESCROW:
+            raise BudgetReached(f"wallet holds {before:.3f} FLOP, too little for a session")
 
-        m = miners[self._next % len(miners)]
-        self._next += 1
+        m = self._pick(miners)
+        if m is None:
+            raise NotImplementedError(f"none of {min(len(miners), 6)} tried miners for "
+                                      f"{self.model} answered at its session endpoint")
         out = self.cli.call(
             "session", "run", "--miner", m["miner"], "--model", self.model,
             "--prompt", chat_prompt(self.model, prompt), "--max-flop", f"{escrow:g}",
@@ -495,6 +562,7 @@ class FlopBackend(Backend):
             signed=True)
         if not out.get("ok", False) or not _first(out, "reply", "content", "output", "text"):
             self._broken = f"{m['miner'][:10]}: {out.get('code', '')} {out.get('message', '')}".strip()
+            note_failure(m["miner"], self.failures)
             raise RuntimeError(self._broken)
 
         reply = str(_first(out, "reply", "content", "output", "text"))

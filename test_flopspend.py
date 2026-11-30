@@ -67,6 +67,7 @@ def bal(n: float) -> tuple[str, int]:
 def main() -> int:
     inf.RPC_WAITS = ()
     inf.FINAL_WAITS = (0,)
+    inf.endpoint_up = lambda endpoint, timeout=10: True   # no network in tests
     os.environ.pop("FLOP_NETWORK", None)
     os.environ.pop("FLOP_FAUCET", None)
     # parse_cli_json survives npm noise and reports non-JSON plainly
@@ -86,6 +87,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
         ledger = tmp / "spend.jsonl"
+        inf.MINER_FAILURES = tmp / "miner-failures.json"
         grants = tmp / "grants.jsonl"
         grants.write_text(json.dumps({"t": 1, "ok": True, "network": "devnet", "amount": 25.0}) + "\n")
         empty = tmp / "empty.jsonl"
@@ -252,6 +254,50 @@ def main() -> int:
         got = claim(tmp / "claim7.jsonl", 1000.0, limits=(200, {"faucet": {"status": "low_balance"}}))
         check("claim: closed faucet, nothing signed", not got["ok"] and not signed and not sent)
         os.environ.pop("FLOP_GENESIS", None)
+
+        # many miners: dead endpoints are skipped, failures remembered, wallet bounds escrow
+        many = [{"miner": f"5Miner{i}", "endpoint": f"https://m{i}.example", "models": ["qwen/qwen3-8b"]}
+                for i in range(3)] + [{"miner": "5Other", "endpoint": "https://o.example",
+                                       "models": ["qwen/qwen3-14b"]}]
+        check("serves by models list", inf.serves(many[0], "qwen/qwen3-8b")
+              and not inf.serves(many[3], "qwen/qwen3-8b") and inf.serves({"model": "x"}, "x"))
+        up = {"https://m2.example"}
+        run = FakeRun([bal(25), (GOOD_081, 0), bal(24.0)])
+        b = inf.FlopBackend("qwen/qwen3-8b", cli=make_cli(tmp, run), miners=many, max_flop=1,
+                            ledger=empty, faucet_log=grants, probe=lambda e: e in up)
+        b.run("p", 10)
+        c = run.calls[1][0]
+        check("dead endpoints skipped", c[c.index("--miner") + 1] == "5Miner2"
+              and c[c.index("--endpoint") + 1] == "https://m2.example")
+        try:
+            inf.FlopBackend("qwen/qwen3-8b", cli=make_cli(tmp, FakeRun([bal(25)])), miners=many,
+                            ledger=empty, faucet_log=grants, probe=lambda e: False).run("p", 10)
+            check("no live miner, no channel", False)
+        except NotImplementedError:
+            check("no live miner, no channel", True)
+        try:
+            inf.FlopBackend("qwen/qwen3-8b", cli=make_cli(tmp, FakeRun([bal(0.04)])), miners=many,
+                            max_flop=1, ledger=empty, faucet_log=grants).run("p", 10)
+            check("empty wallet opens nothing", False)
+        except inf.BudgetReached:
+            check("empty wallet opens nothing", True)
+        run = FakeRun([bal(0.5), (GOOD_081, 0), bal(0.0)])
+        inf.FlopBackend("qwen/qwen3-8b", cli=make_cli(tmp, run), miners=many, max_flop=3,
+                        ledger=empty, faucet_log=grants).run("p", 10)
+        c = run.calls[1][0]
+        check("escrow bounded by the wallet", c[c.index("--max-flop") + 1] == "0.45")
+        fails = tmp / "fails.json"
+        run = FakeRun([bal(25), (json.dumps({"ok": False, "code": "SESSION_FAILED", "message": "x"}), 1)])
+        b = inf.FlopBackend("qwen/qwen3-8b", cli=make_cli(tmp, run), miners=many[:1] + many[3:],
+                            ledger=empty, faucet_log=grants, failures=fails)
+        try:
+            b.run("p", 10)
+        except RuntimeError:
+            pass
+        b2 = inf.FlopBackend("qwen/qwen3-8b", cli=make_cli(tmp, FakeRun([])), miners=many[:1],
+                             ledger=empty, faucet_log=grants, failures=fails)
+        check("failed miner skipped for a day", "5Miner0" in inf.recent_failures(fails)
+              and b2._candidates() == [])
 
         # a failed session stops the rest of the run (escrow safety)
         run = FakeRun([bal(25), (json.dumps({"ok": False, "code": "RPC_UNREACHABLE", "message": "x"}), 1)])
