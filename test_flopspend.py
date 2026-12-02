@@ -245,6 +245,14 @@ def main() -> int:
         claim(cl, 1000.0, (403, {"reason": "agent_spend_missing"}))
         claim(cl, 2000.0, fin)
         check("claim: refusal opens a new nonce", sent[0]["nonce"] == "2000000")
+        cl = tmp / "claim4b.jsonl"
+        claim(cl, 1000.0, (503, {"success": False, "error": "faucet_busy", "reason": "faucet_busy"}))
+        claim(cl, 2000.0, fin)
+        check("claim: faucet_busy signs a higher nonce", sent[0]["nonce"] == "2000000")
+        cl = tmp / "claim4c.jsonl"
+        claim(cl, 1000.0, (503, {"error": "Faucet busy; retry with the same nonce"}))
+        claim(cl, 2000.0, fin)
+        check("claim: other 503 keeps the nonce", sent[0]["nonce"] == "1000000")
         cl = tmp / "claim5.jsonl"
         claim(cl, 1000.0, (429, {"reason": "ip_cooldown", "retryAfterSeconds": 3600}))
         got = claim(cl, 2000.0)

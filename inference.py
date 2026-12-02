@@ -762,8 +762,11 @@ def signed_claim(cli: FlopCli, log: Path, now: float, http=http_json, sign=sign_
                 "message": f"{out.get('amount')} FLOP {out.get('status')} {tx}"}
     reason = str(out.get("reason") or out.get("error") or f"HTTP {status}")[:120]
     # Refused for good (fix the request first) closes the nonce. Anything that may
-    # still turn out to be a payment keeps it.
-    still_open = status in (0, 200, 408, 429) or status >= 500
+    # still turn out to be a payment keeps it. `faucet_busy` is the exception: the
+    # faucet says nothing was paid and may have recorded the nonce as failed, and
+    # its guide asks for a higher nonce after the wait, so that nonce is closed too.
+    busy = str(out.get("reason") or out.get("error") or "") == "faucet_busy"
+    still_open = not busy and (status in (0, 200, 408, 429) or status >= 500)
     wait_s = out.get("retryAfterSeconds")
     write(code=f"HTTP {status}", message=reason, open=still_open, tx=tx,
           not_before=now + float(wait_s) if isinstance(wait_s, (int, float)) else 0)
