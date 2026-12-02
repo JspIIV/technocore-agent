@@ -672,18 +672,24 @@ def http_json(url: str, payload: dict | None = None, timeout: int = 60) -> tuple
     body = None if payload is None else json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=body, headers={
         "Content-Type": "application/json", "User-Agent": "flop-agent/1"})
+    retry_after = None
     try:
         with urllib.request.urlopen(req, timeout=timeout) as res:
             status, raw = res.status, res.read()
     except urllib.error.HTTPError as e:
         status, raw = e.code, e.read()
+        retry_after = e.headers.get("Retry-After")
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         return 0, {"error": str(e)[:200]}
     try:
         data = json.loads(raw)
     except ValueError:
-        data = {}
-    return status, data if isinstance(data, dict) else {}
+        # A rate limit in front of the faucet answers in plain text; keep its wait.
+        data = {"error": raw.decode("utf-8", "replace").strip()[:80]} if raw else {}
+    data = data if isinstance(data, dict) else {}
+    if retry_after and str(retry_after).isdigit() and "retryAfterSeconds" not in data:
+        data["retryAfterSeconds"] = int(retry_after)
+    return status, data
 
 
 def ss58_pubkey(address: str) -> str:

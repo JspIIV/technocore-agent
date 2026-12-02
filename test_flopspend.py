@@ -253,6 +253,19 @@ def main() -> int:
         claim(cl, 1000.0, (503, {"error": "Faucet busy; retry with the same nonce"}))
         claim(cl, 2000.0, fin)
         check("claim: other 503 keeps the nonce", sent[0]["nonce"] == "1000000")
+        # a plain-text rate limit (Cloudflare 1015) still carries its Retry-After
+        import io, urllib.error
+        real = inf.urllib.request.urlopen
+        def limited(req, timeout=0):
+            raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests",
+                                         {"Retry-After": "1158"}, io.BytesIO(b"error code: 1015"))
+        inf.urllib.request.urlopen = limited
+        try:
+            st, body = inf.http_json("https://faucet.example/x", {"a": 1})
+        finally:
+            inf.urllib.request.urlopen = real
+        check("rate limit wait read from header", st == 429 and body.get("retryAfterSeconds") == 1158
+              and "1015" in body.get("error", ""))
         cl = tmp / "claim5.jsonl"
         claim(cl, 1000.0, (429, {"reason": "ip_cooldown", "retryAfterSeconds": 3600}))
         got = claim(cl, 2000.0)
