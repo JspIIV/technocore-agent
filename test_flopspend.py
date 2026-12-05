@@ -266,6 +266,29 @@ def main() -> int:
             inf.urllib.request.urlopen = real
         check("rate limit wait read from header", st == 429 and body.get("retryAfterSeconds") == 1158
               and "1015" in body.get("error", ""))
+        # a grant paid after a "busy" with no reply is found in the wallet
+        inf.LEDGER = empty
+        cl = tmp / "claim-landed.jsonl"
+        cl.write_text(json.dumps({"t": 1, "ok": True, "network": "testnet", "amount": 10.0}) + "\n"
+                      + json.dumps({"t": 2, "unit": "x"}) + "\n")
+        spentrow = tmp / "spent-ledger.jsonl"
+        def claim_with_balance(log, held):
+            c = tcli([bal(held)])
+            def http(url, payload=None, timeout=0):
+                if payload is None:
+                    return chain if url.endswith("/chain") else limits
+                return 403, {"reason": "agent_spend_missing", "error": "agent_spend_missing"}
+            return inf.signed_claim(c, log, 5000.0, http=http, sign=lambda m, a, p: "0xsig")
+        empty.write_text(json.dumps({"unit": "FLOP", "network": "testnet", "cost": 9.96, "at": "x"}) + "\n")
+        got = claim_with_balance(cl, 10.04)
+        check("landed grant logged from the wallet", got.get("code") == "LANDED"
+              and abs(inf.budget_left("testnet", 0, empty, cl) - (10.04 - 0.05)) < 0.05)
+        cl2 = tmp / "claim-nolanded.jsonl"
+        cl2.write_text(json.dumps({"t": 1, "ok": True, "network": "testnet", "amount": 10.0}) + "\n")
+        empty.write_text("")
+        got = claim_with_balance(cl2, 10.0)
+        check("an unspent logged grant is not counted twice", got.get("code") != "LANDED")
+        empty.write_text("")
         cl = tmp / "claim5.jsonl"
         claim(cl, 1000.0, (429, {"reason": "ip_cooldown", "retryAfterSeconds": 3600}))
         got = claim(cl, 2000.0)

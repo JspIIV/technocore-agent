@@ -255,7 +255,7 @@ class FlopCli:
         self.keystore = Path(keystore or os.environ.get("FLOP_KEYSTORE", "") or HERE / "chain-key.json")
         self.password_file = Path(password_file or os.environ.get("FLOP_KEY_PASSWORD_FILE", "")
                                   or HERE / "chain-key.pass")
-        self.timeout = timeout or int(os.environ.get("FLOP_CLI_TIMEOUT", "420"))
+        self.timeout = timeout or int(os.environ.get("FLOP_CLI_TIMEOUT", "1500"))
         self.runner = runner or subprocess.run
 
     def ready(self) -> bool:
@@ -776,7 +776,24 @@ def signed_claim(cli: FlopCli, log: Path, now: float, http=http_json, sign=sign_
     wait_s = out.get("retryAfterSeconds")
     write(code=f"HTTP {status}", message=reason, open=still_open, tx=tx,
           not_before=now + float(wait_s) if isinstance(wait_s, (int, float)) else 0)
+    if reason == "agent_spend_missing":
+        # The faucet thinks this wallet holds an unspent grant. A "busy" claim can
+        # still be paid later without any reply reaching us, so if the wallet holds
+        # more than the log accounts for, that grant landed: log it, and spend it.
+        held = balance_of(cli)
+        gap = (held or 0.0) - max(budget_left(cli.network, 0.0, LEDGER, log), 0.0) - FEE_RESERVE
+        if gap >= 0.5:
+            write(ok=True, open=False, amount=round(gap, 6), code="LANDED",
+                  message="grant found in the wallet without a reply")
+            return {"ok": True, "code": "LANDED", "message": f"{gap:.3f} FLOP found in the wallet"}
     return {"ok": False, "code": f"HTTP {status}", "message": reason}
+
+
+def balance_of(cli: "FlopCli") -> float | None:
+    try:
+        return cli.balance()
+    except Exception:  # noqa: BLE001 - an unreadable balance only means no claim is inferred
+        return None
 
 
 def claim_faucet(cli: FlopCli | None = None, log: Path = FAUCET_LOG,
