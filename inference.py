@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import time
@@ -557,7 +558,7 @@ class FlopBackend(Backend):
                                       f"{self.model} answered at its session endpoint")
         out = self.cli.call(
             "session", "run", "--miner", m["miner"], "--model", self.model,
-            "--prompt", chat_prompt(self.model, prompt), "--max-flop", f"{escrow:g}",
+            "--prompt", chat_prompt(self.model, prompt, self.cli.package), "--max-flop", f"{escrow:g}",
             "--max-tokens", str(max_tokens), "--via", "auto", "--endpoint", m["endpoint"],
             signed=True)
         if not out.get("ok", False) or not _first(out, "reply", "content", "output", "text"):
@@ -590,10 +591,19 @@ class FlopBackend(Backend):
         return reply, usage
 
 
-def chat_prompt(model: str, prompt: str) -> str:
-    """A direct session sends the prompt to the model as raw text, so a chat model
-    only answers if the prompt carries its own chat template. Qwen's is applied
-    here, with thinking switched off so the reply is the answer itself."""
+def cli_version(package: str) -> tuple:
+    m = re.search(r"@(\d+)\.(\d+)\.(\d+)$", package or "")
+    return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+
+
+def chat_prompt(model: str, prompt: str, package: str = "") -> str:
+    """Before CLI 0.11.1 a direct session sent the prompt to the model as raw text,
+    so a chat model only answered if the prompt carried its own chat template.
+    Qwen's is applied here, with thinking switched off so the reply is the answer
+    itself. From 0.11.1 the CLI sends Qwen a structured chat turn that the miner
+    renders, so the prompt goes as it is."""
+    if cli_version(package) >= (0, 11, 1):
+        return prompt
     if model.lower().startswith("qwen/") and "<|im_start|>" not in prompt:
         return (f"<|im_start|>user\n{prompt}<|im_end|>\n"
                 "<|im_start|>assistant\n<think>\n\n</think>\n\n")

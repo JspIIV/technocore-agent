@@ -132,7 +132,9 @@ def main() -> int:
         wrapped = inf.chat_prompt("qwen/qwen3-8b", "Label these")
         check("chat template for qwen", wrapped.startswith("<|im_start|>user\nLabel these<|im_end|>")
               and wrapped.endswith("</think>\n\n") and inf.chat_prompt("qwen/qwen3-8b", wrapped) == wrapped
-              and inf.chat_prompt("llama3.2", "x") == "x")
+              and inf.chat_prompt("llama3.2", "x") == "x"
+              and inf.chat_prompt("qwen/qwen3-8b", "x", "@flop-labs/cli@0.11.1") == "x"
+              and inf.chat_prompt("qwen/qwen3-8b", "x", "@flop-labs/cli@0.11.0") != "x")
         check("session sends the templated prompt", "<|im_start|>user\nclassify these" in " ".join(cmd))
 
         # CLI 0.8.1 shape: the price comes off the wallet
