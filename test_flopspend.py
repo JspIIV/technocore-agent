@@ -348,6 +348,35 @@ def main() -> int:
         check("failed miner skipped for a day", "5Miner0" in inf.recent_failures(fails)
               and b2._candidates() == [])
 
+        # a refused session whose escrow came back is retried on another miner
+        refused = (json.dumps({"ok": False, "code": "SESSION_FAILED",
+                               "message": "miner acknowledgement timed out"}), 1)
+        two = many[:2]
+        run = FakeRun([bal(25), refused, bal(24.99), (GOOD, 0)])
+        b = inf.FlopBackend("qwen/qwen3-8b", cli=make_cli(tmp, run), miners=two, max_flop=3,
+                            ledger=empty, faucet_log=grants, failures=tmp / "fails2.json")
+        reply, u = b.run("p", 10)
+        m1 = run.calls[1][0][run.calls[1][0].index("--miner") + 1]
+        m2 = run.calls[3][0][run.calls[3][0].index("--miner") + 1]
+        check("refused session retried on another miner", reply.startswith("1.") and m1 != m2
+              and m1 in inf.recent_failures(tmp / "fails2.json") and u.miner == MINER[0]["miner"])
+        run = FakeRun([bal(25), refused, bal(22)])
+        b = inf.FlopBackend("qwen/qwen3-8b", cli=make_cli(tmp, run), miners=two, max_flop=3,
+                            ledger=empty, faucet_log=grants, failures=tmp / "fails3.json")
+        try:
+            b.run("p", 10)
+            check("escrow not back, no retry", False)
+        except RuntimeError:
+            check("escrow not back, no retry", len(run.calls) == 3)
+        run = FakeRun([bal(25), refused])
+        b = inf.FlopBackend("qwen/qwen3-8b", cli=make_cli(tmp, run), miners=two, max_flop=3,
+                            ledger=empty, faucet_log=grants, failures=tmp / "fails4.json", tries=1)
+        try:
+            b.run("p", 10)
+            check("tries=1 opens one session", False)
+        except RuntimeError:
+            check("tries=1 opens one session", len(run.calls) == 2)
+
         # a failed session stops the rest of the run (escrow safety)
         run = FakeRun([bal(25), (json.dumps({"ok": False, "code": "RPC_UNREACHABLE", "message": "x"}), 1)])
         b = inf.FlopBackend("qwen/qwen3-8b", cli=make_cli(tmp, run), miners=MINER,

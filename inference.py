@@ -480,9 +480,10 @@ class FlopBackend(Backend):
     what the faucet granted (`budget_left`), plus a daily cap if one is set. When
     that is used up the backend raises BudgetReached instead of buying more.
 
-    If one direct session fails, the backend stops for the rest of the run:
-    a failed session can leave escrow locked until the channel times out, and
-    retrying against a broken miner would lock more.
+    If a session fails and the wallet shows its escrow came back (CLI 0.11.1
+    refunds a channel the miner never acknowledged), the next miner is tried, up
+    to `tries` sessions a run. If the escrow did not come back, or the reply was
+    empty, the backend stops for the rest of the run: retrying would lock more.
     """
 
     name = "flop"
@@ -492,7 +493,7 @@ class FlopBackend(Backend):
                  miners: list[dict] | None = None, max_flop: float = 0.0,
                  daily_budget: float = 0.0, ledger: Path = LEDGER,
                  faucet_log: Path = FAUCET_LOG, probe=None,
-                 failures: Path | None = None) -> None:
+                 failures: Path | None = None, tries: int = 0) -> None:
         self.model = model or os.environ.get("FLOP_MODEL", "qwen/qwen3-8b")
         self.cli = cli or FlopCli()
         self.miners = miners if miners is not None else load_miners()
@@ -502,6 +503,7 @@ class FlopBackend(Backend):
         self.faucet_log = faucet_log
         self.probe = probe or endpoint_up
         self.failures = failures or MINER_FAILURES
+        self.tries = max(1, tries or int(os.environ.get("FLOP_SESSION_TRIES", "3")))
         self._broken = ""
         self._checked = False
 
@@ -552,19 +554,35 @@ class FlopBackend(Backend):
         if escrow < MIN_ESCROW:
             raise BudgetReached(f"wallet holds {before:.3f} FLOP, too little for a session")
 
-        m = self._pick(miners)
-        if m is None:
-            raise NotImplementedError(f"none of {min(len(miners), 6)} tried miners for "
-                                      f"{self.model} answered at its session endpoint")
-        out = self.cli.call(
-            "session", "run", "--miner", m["miner"], "--model", self.model,
-            "--prompt", chat_prompt(self.model, prompt, self.cli.package), "--max-flop", f"{escrow:g}",
-            "--max-tokens", str(max_tokens), "--via", "auto", "--endpoint", m["endpoint"],
-            signed=True)
-        if not out.get("ok", False) or not _first(out, "reply", "content", "output", "text"):
+        tried: list[str] = []
+        while True:
+            m = self._pick([x for x in miners if x["miner"] not in tried])
+            if m is None:
+                if tried:
+                    raise RuntimeError(self._broken)
+                raise NotImplementedError(f"none of {min(len(miners), 6)} tried miners for "
+                                          f"{self.model} answered at its session endpoint")
+            tried.append(m["miner"])
+            out = self.cli.call(
+                "session", "run", "--miner", m["miner"], "--model", self.model,
+                "--prompt", chat_prompt(self.model, prompt, self.cli.package), "--max-flop", f"{escrow:g}",
+                "--max-tokens", str(max_tokens), "--via", "auto", "--endpoint", m["endpoint"],
+                signed=True)
+            if out.get("ok", False) and _first(out, "reply", "content", "output", "text"):
+                break
             self._broken = f"{m['miner'][:10]}: {out.get('code', '')} {out.get('message', '')}".strip()
             note_failure(m["miner"], self.failures)
-            raise RuntimeError(self._broken)
+            # Only a refused session whose escrow is back in the wallet is safe to retry.
+            if (out.get("ok", False) or len(tried) >= self.tries or before is None
+                    or not [x for x in miners if x["miner"] not in tried]):
+                raise RuntimeError(self._broken)
+            after = self.cli.balance()
+            if after is None or after < before - FEE_RESERVE:
+                raise RuntimeError(self._broken)
+            before = after
+            escrow = round(min(escrow, after - FEE_RESERVE), 6)
+            if escrow < MIN_ESCROW:
+                raise RuntimeError(self._broken)
 
         reply = strip_think(str(_first(out, "reply", "content", "output", "text")))
         paid = _first(out, "minerPaid", "paidFlop", "costFlop", "cost_flop", "payable")
