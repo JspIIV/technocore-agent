@@ -566,7 +566,7 @@ class FlopBackend(Backend):
             note_failure(m["miner"], self.failures)
             raise RuntimeError(self._broken)
 
-        reply = str(_first(out, "reply", "content", "output", "text"))
+        reply = strip_think(str(_first(out, "reply", "content", "output", "text")))
         paid = _first(out, "minerPaid", "paidFlop", "costFlop", "cost_flop", "payable")
         if paid is not None:
             cost, basis = flop_amount(paid), "reported"
@@ -591,6 +591,13 @@ class FlopBackend(Backend):
         return reply, usage
 
 
+def strip_think(reply: str) -> str:
+    """Drop a reasoning block a thinking model put before its answer; an unclosed
+    one means the answer never came."""
+    reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.S)
+    return re.sub(r"<think>.*", "", reply, flags=re.S).strip()
+
+
 def cli_version(package: str) -> tuple:
     m = re.search(r"@(\d+)\.(\d+)\.(\d+)$", package or "")
     return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
@@ -603,6 +610,10 @@ def chat_prompt(model: str, prompt: str, package: str = "") -> str:
     itself. From 0.11.1 the CLI sends Qwen a structured chat turn that the miner
     renders, so the prompt goes as it is."""
     if cli_version(package) >= (0, 11, 1):
+        # Qwen3 thinks before it answers unless told not to, and the thinking can use
+        # up the whole token budget. "/no_think" is its documented switch.
+        if model.lower().startswith("qwen/qwen3") and "/no_think" not in prompt:
+            return prompt + "\n/no_think"
         return prompt
     if model.lower().startswith("qwen/") and "<|im_start|>" not in prompt:
         return (f"<|im_start|>user\n{prompt}<|im_end|>\n"

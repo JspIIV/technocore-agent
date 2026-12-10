@@ -133,7 +133,10 @@ def main() -> int:
         check("chat template for qwen", wrapped.startswith("<|im_start|>user\nLabel these<|im_end|>")
               and wrapped.endswith("</think>\n\n") and inf.chat_prompt("qwen/qwen3-8b", wrapped) == wrapped
               and inf.chat_prompt("llama3.2", "x") == "x"
-              and inf.chat_prompt("qwen/qwen3-8b", "x", "@flop-labs/cli@0.11.1") == "x"
+              and inf.chat_prompt("qwen/qwen3-8b", "x", "@flop-labs/cli@0.11.1") == "x\n/no_think"
+              and inf.chat_prompt("qwen/qwen2.5-7b-instruct", "x", "@flop-labs/cli@0.11.1") == "x"
+              and inf.strip_think("<think>a\nb</think>\n1. help") == "1. help"
+              and inf.strip_think("<think>never closed") == ""
               and inf.chat_prompt("qwen/qwen3-8b", "x", "@flop-labs/cli@0.11.0") != "x")
         check("session sends the templated prompt", "<|im_start|>user\nclassify these" in " ".join(cmd))
 
