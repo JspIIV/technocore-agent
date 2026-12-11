@@ -376,6 +376,26 @@ def main() -> int:
             check("tries=1 opens one session", False)
         except RuntimeError:
             check("tries=1 opens one session", len(run.calls) == 2)
+        # no session starts that the run's time budget cannot hold to its CLI timeout
+        run = FakeRun([bal(25), refused, bal(24.99)])
+        b = inf.FlopBackend("qwen/qwen3-8b", cli=make_cli(tmp, run), miners=two, max_flop=3,
+                            ledger=empty, faucet_log=grants, failures=tmp / "fails5.json")
+        ticks = iter([inf.STARTED, inf.STARTED + inf.RUN_SECONDS])
+        b.clock = lambda: next(ticks)
+        try:
+            b.run("p", 10)
+            check("no retry past the run deadline", False)
+        except RuntimeError:
+            check("no retry past the run deadline", len(run.calls) == 3)
+        run = FakeRun([bal(25)])
+        b = inf.FlopBackend("qwen/qwen3-8b", cli=make_cli(tmp, run), miners=two, max_flop=3,
+                            ledger=empty, faucet_log=grants, failures=tmp / "fails6.json")
+        b.clock = lambda: inf.STARTED + inf.RUN_SECONDS
+        try:
+            b.run("p", 10)
+            check("no session at all past the run deadline", False)
+        except NotImplementedError:
+            check("no session at all past the run deadline", len(run.calls) == 1)
 
         # a failed session stops the rest of the run (escrow safety)
         run = FakeRun([bal(25), (json.dumps({"ok": False, "code": "RPC_UNREACHABLE", "message": "x"}), 1)])

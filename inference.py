@@ -65,6 +65,11 @@ DEFAULT_PARAMS = 7_000_000_000
 # Kept back for transaction fees, and the smallest escrow worth opening.
 FEE_RESERVE = 0.05
 MIN_ESCROW = 0.05
+# A run is killed at systemd's TimeoutStartSec (50 min). A session cut off by that
+# leaves its escrow locked in an unacknowledged channel, so no session starts unless
+# its full CLI timeout still fits in what is left of this budget.
+RUN_SECONDS = int(os.environ.get("FLOP_RUN_SECONDS", "2820"))
+STARTED = time.monotonic()
 
 
 @dataclass
@@ -506,6 +511,7 @@ class FlopBackend(Backend):
         self.tries = max(1, tries or int(os.environ.get("FLOP_SESSION_TRIES", "3")))
         self._broken = ""
         self._checked = False
+        self.clock = time.monotonic
 
     def _candidates(self) -> list[dict]:
         """Miners serving this model, in random order, without the recently failed.
@@ -556,6 +562,10 @@ class FlopBackend(Backend):
 
         tried: list[str] = []
         while True:
+            if self.clock() - STARTED + getattr(self.cli, "timeout", 0) > RUN_SECONDS:
+                if tried:
+                    raise RuntimeError(self._broken)
+                raise NotImplementedError("too little of this run's time left for a session")
             m = self._pick([x for x in miners if x["miner"] not in tried])
             if m is None:
                 if tried:
